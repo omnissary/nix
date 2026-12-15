@@ -105,7 +105,7 @@ static void replaceValidPath(const std::filesystem::path & storePath, const std:
 
 SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
 {
-    std::map<std::string, ValidPathInfo> infos;
+    ResolvedBuildOutputs outputs;
 
     /* Set of inodes seen during calls to canonicalisePathMetaData()
        for this build's outputs.  This needs to be shared between
@@ -130,11 +130,6 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
        name so we can also use it in rewrites. */
     StringSet outputsToSort;
 
-    struct AlreadyRegistered
-    {
-        StorePath path;
-    };
-
     struct PerhapsNeedToRegister
     {
         StorePathSet refs;
@@ -150,7 +145,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
     for (auto & [outputName, path] : scratchOutputs)
         scratchOutputsInverse.insert_or_assign(path, outputName);
 
-    std::map<std::string, std::variant<AlreadyRegistered, PerhapsNeedToRegister>> outputReferencesIfUnregistered;
+    std::map<std::string, std::variant<AlreadyRegisteredOutput, PerhapsNeedToRegister>> outputReferencesIfUnregistered;
     std::map<std::string, PosixStat> outputStats;
     for (auto & [outputName, _] : drv.outputs) {
         auto scratchOutput = get(scratchOutputs, outputName);
@@ -168,7 +163,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
         bool wanted = buildMode == bmCheck || !(initialInfo.known && initialInfo.known->isValid());
         if (!wanted) {
             outputReferencesIfUnregistered.insert_or_assign(
-                outputName, AlreadyRegistered{.path = initialInfo.known->path});
+                outputName, AlreadyRegisteredOutput{.path = initialInfo.known->path});
             continue;
         }
 
@@ -253,7 +248,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
                 /* Since we'll use the already installed versions of these, we
                    can treat them as leaves and ignore any references they
                    have. */
-                [&](const AlreadyRegistered &) -> const StringSet & { return emptySet; },
+                [&](const AlreadyRegisteredOutput &) -> const StringSet & { return emptySet; },
                 [&](const PerhapsNeedToRegister & refs) -> const StringSet & { return refs.otherOutputs; },
             },
             *orifu);
@@ -273,8 +268,6 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
             [](auto & sorted) { return sorted; }},
         topoSortResult);
 
-    OutputPathMap finalOutputs;
-
     for (auto & outputName : sortedOutputNames | std::views::reverse) {
         auto output = get(drv.outputs, outputName);
         auto scratchPath = get(scratchOutputs, outputName);
@@ -288,9 +281,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
            for intermediate operations. */
         AutoDelete delTempDir;
 
-        auto finish = [&](StorePath finalStorePath) {
-            /* Store the final path */
-            finalOutputs.insert_or_assign(outputName, finalStorePath);
+        auto recordOutputRewrite = [&](const StorePath & finalStorePath) {
             /* The rewrite rule will be used in downstream outputs that refer to
                use. This is why the topological sort is essential to do first
                before this for loop. */
@@ -303,8 +294,9 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
 
         std::optional<StorePathSet> referencesOpt = std::visit(
             overloaded{
-                [&](const AlreadyRegistered & skippedFinalPath) -> std::optional<StorePathSet> {
-                    finish(skippedFinalPath.path);
+                [&](const AlreadyRegisteredOutput & skippedFinalPath) -> std::optional<StorePathSet> {
+                    outputs.emplace(outputName, skippedFinalPath);
+                    recordOutputRewrite(skippedFinalPath.path);
                     return std::nullopt;
                 },
                 [&](const PerhapsNeedToRegister & r) -> std::optional<StorePathSet> { return r.refs; },
@@ -642,7 +634,7 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
             newInfo.ultimate = true;
             localStore.signPathInfo(newInfo);
 
-            finish(newInfo.path);
+            recordOutputRewrite(newInfo.path);
 
             /* If it's a CA path, register it right away. This is necessary if it
                isn't statically known so that we can safely unlock the path before
@@ -661,12 +653,12 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
         /* Do this in both the check and non-check cases, because we
            want `checkOutputs` below to work, which needs these path
            infos. */
-        infos.emplace(outputName, std::move(newInfo));
+        outputs.emplace(outputName, std::move(newInfo));
     }
 
     /* Apply output checks. This includes checking of the wanted vs got
        hash of fixed-outputs. */
-    checkOutputs(localStore, drvPath, drv, drvOptions.outputChecks, infos);
+    checkOutputs(localStore, drvPath, drv, drvOptions.outputChecks, outputs);
 
     if (buildMode == bmCheck) {
         return {};
@@ -676,11 +668,12 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
        paths referenced by each of them.  If there are cycles in the
        outputs, this will fail. */
     {
-        ValidPathInfos infos2;
-        for (auto & [outputName, newInfo] : infos) {
-            infos2.insert_or_assign(newInfo.path, newInfo);
+        ValidPathInfos pathsToRegister;
+        for (auto & [outputName, output] : outputs) {
+            if (auto * info = std::get_if<ValidPathInfo>(&output))
+                pathsToRegister.insert_or_assign(info->path, *info);
         }
-        localStore.registerValidPaths(infos2);
+        localStore.registerValidPaths(pathsToRegister);
     }
 
     /* If we made it this far, we are sure the output matches the
@@ -690,12 +683,15 @@ SingleDrvOutputs DerivationBuilderImpl::registerOutputs(LocalStore & localStore)
        */
     SingleDrvOutputs builtOutputs;
 
-    for (auto & [outputName, newInfo] : infos) {
+    for (auto & [outputName, output] : outputs) {
+        auto * newInfo = std::get_if<ValidPathInfo>(&output);
+        if (!newInfo)
+            continue;
         auto oldinfo = get(initialOutputs, outputName);
         assert(oldinfo);
         auto thisRealisation = Realisation{
             {
-                .outPath = newInfo.path,
+                .outPath = newInfo->path,
             },
             DrvOutput{
                 .drvPath = drvPath,
@@ -720,15 +716,15 @@ SingleDrvOutputs DerivationBuilderImpl::checkSubmittedOutputs(LocalStore & local
 
     SingleDrvOutputs builtOutputs;
 
-    std::map<std::string, ValidPathInfo> infos;
+    ResolvedBuildOutputs outputs;
 
     for (auto & [outputName, outputPath] : *submittedOutputs) {
-        infos.emplace(outputName, *localStore.queryPathInfo(outputPath));
+        outputs.emplace(outputName, *localStore.queryPathInfo(outputPath));
     }
 
     // checkOutputs only performs checks that make sense for both submitting and non-submitting derivations,
     // more verification steps needed afterward
-    checkOutputs(localStore, drvPath, drv, drvOptions.outputChecks, infos);
+    checkOutputs(localStore, drvPath, drv, drvOptions.outputChecks, outputs);
 
     for (auto & [outputName, output] : drv.outputs) {
         // For some reason cannot be moved to checkOutputs, needs debugging

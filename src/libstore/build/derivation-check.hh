@@ -19,21 +19,31 @@ void checkCAOutput(
     const ValidPathInfo & info,
     const std::string & outputName);
 
+struct AlreadyRegisteredOutput
+{
+    StorePath path;
+};
+
 /**
- * Check that outputs meets the requirements specified by the
+ * Final paths for all resolved outputs. Entries with ValidPathInfo are
+ * being checked. Previously registered siblings participate in name
+ * resolution and supply closure metadata through the store.
+ */
+using ResolvedBuildOutputs = std::map<std::string, std::variant<AlreadyRegisteredOutput, ValidPathInfo>>;
+
+/**
+ * Check that outputs meet the requirements specified by the
  * 'outputChecks' attribute (or the legacy
  * '{allowed,disallowed}{References,Requisites}' attributes).
  *
- * The outputs may not be valid yet, hence outputs needs to contain all
- * needed info like the NAR size. However, the external (not other
- * output) references of the output must be valid, so we can compute the
- * closure size.
+ * The outputs being checked may not be valid yet. References outside
+ * that set must already be valid so their metadata is available.
  */
 void checkOutputs(
     Store & store,
     const StorePath & drvPath,
     const BasicDerivation & drv,
     const decltype(DerivationOptions<StorePath>::outputChecks) & drvOptions,
-    const std::map<std::string, ValidPathInfo> & outputs);
+    const ResolvedBuildOutputs & outputs);
 
 } // namespace nix

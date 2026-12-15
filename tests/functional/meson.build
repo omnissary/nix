@@ -149,6 +149,7 @@ suites = [
       'no-url-literals.sh',
       'optimise-store.sh',
       'output-normalization.sh',
+      'partial-output-checks.sh',
       'pass-as-file.sh',
       'path-from-hash-part.sh',
       'path-info.sh',

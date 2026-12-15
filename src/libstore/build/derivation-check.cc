@@ -84,17 +84,21 @@ void checkOutputs(
     const StorePath & drvPath,
     const BasicDerivation & drv,
     const decltype(DerivationOptions<StorePath>::outputChecks) & outputChecks,
-    const std::map<std::string, ValidPathInfo> & outputs)
+    const ResolvedBuildOutputs & outputs)
 {
     std::map<StorePath, const ValidPathInfo &> outputsByPath;
-    for (auto & output : outputs)
-        outputsByPath.emplace(output.second.path, output.second);
+    for (auto & [name, output] : outputs)
+        if (auto * info = std::get_if<ValidPathInfo>(&output))
+            outputsByPath.emplace(info->path, *info);
 
     for (auto & pair : outputs) {
         // We can't use auto destructuring here because
         // clang-tidy seems to complain about it.
         const std::string & outputName = pair.first;
-        const auto & info = pair.second;
+        auto * currentInfo = std::get_if<ValidPathInfo>(&pair.second);
+        if (!currentInfo)
+            continue;
+        const auto & info = *currentInfo;
 
         auto * outputSpec = get(drv.outputs, outputName);
         if (!outputSpec) {
@@ -181,7 +185,10 @@ void checkOutputs(
                             [&](const StorePath & path) { spec.insert(path); },
                             [&](const OutputName & refOutputName) {
                                 if (auto output = get(outputs, refOutputName))
-                                    spec.insert(output->path);
+                                    spec.insert(
+                                        std::visit(
+                                            [](const auto & resolved) -> const StorePath & { return resolved.path; },
+                                            *output));
                                 else {
                                     throw BuildError(
                                         BuildResult::Failure::OutputRejected,
