@@ -1,5 +1,6 @@
 #include "nix/util/serialise.hh"
 #include "nix/util/file-system.hh"
+#include "nix/util/system-error.hh"
 
 #include <limits.h>
 #include <gtest/gtest.h>
@@ -267,7 +268,7 @@ TEST(chmodIfNeeded, works)
 #ifdef _WIN32
     // Windows doesn't support Unix-style permission bits - lstat always
     // returns the same mode regardless of what chmod sets.
-    GTEST_SKIP() << "Broken on Windows";
+    GTEST_SKIP() << "chmod on Windows not expected to work";
 #endif
     auto [autoClose_, tmpFile] = nix::createTempFile();
     auto deleteTmpFile = AutoDelete(tmpFile);
@@ -317,12 +318,12 @@ TEST(createAnonymousTempFile, works)
 {
     auto fd = createAnonymousTempFile();
     writeFull(fd.get(), "test");
-    lseek(fd.get(), 0, SEEK_SET);
+    ASSERT_TRUE(seek(fd.get(), 0, SEEK_SET));
     FdSource source{fd.get()};
     EXPECT_EQ(source.drain(), "test");
-    lseek(fd.get(), 0, SEEK_END);
+    ASSERT_TRUE(seek(fd.get(), 0, SEEK_END));
     writeFull(fd.get(), "test");
-    lseek(fd.get(), 0, SEEK_SET);
+    ASSERT_TRUE(seek(fd.get(), 0, SEEK_SET));
     EXPECT_EQ(source.drain(), "testtest");
 }
 
@@ -334,7 +335,7 @@ TEST(FdSource, restartWorks)
 {
     auto fd = createAnonymousTempFile();
     writeFull(fd.get(), "hello world");
-    lseek(fd.get(), 0, SEEK_SET);
+    ASSERT_TRUE(seek(fd.get(), 0, SEEK_SET));
     FdSource source{fd.get()};
     EXPECT_EQ(source.drain(), "hello world");
     source.restart();

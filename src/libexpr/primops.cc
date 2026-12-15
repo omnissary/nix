@@ -741,9 +741,8 @@ struct CompareValues
                         ValuePrinter(state, *v1, errorPrintOptions),
                         ValuePrinter(state, *v2, errorPrintOptions))
                     .debugThrow();
-// Allow selecting a subset of enum values
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wswitch-enum"
+
+            NIX_INCOMPLETE_SWITCH_BEGIN
             switch (v1->type()) {
             case nInt:
                 return v1->integer() < v2->integer();
@@ -776,8 +775,8 @@ struct CompareValues
                         ValuePrinter(state, *v1, errorPrintOptions),
                         ValuePrinter(state, *v2, errorPrintOptions))
                     .debugThrow();
-#pragma GCC diagnostic pop
             }
+            NIX_INCOMPLETE_SWITCH_END
         } catch (Error & e) {
             if (!errorCtx.empty())
                 e.addTrace(nullptr, errorCtx);
@@ -1459,21 +1458,12 @@ static void prim_derivationStrict(EvalState & state, CallSite callSite, Value * 
     try {
         derivationStrictInternal(state, drvName, attrs, v);
     } catch (Error & e) {
-        Pos pos = state.positions[nameAttr->pos];
-        /*
-         * Here we call addTrace in a slightly unusual way:
+        /* No position information because in all cases it's useless.
+         * In nixpkgs pretty much all positions point to make-derivation.nix or
+         * other shared helpers that define the name attribute. drvName itself should
+         * be sufficient together with ambient source locations in the trace.
          *
-         * 1. We print the location as a string (instead of passing it via the
-         * first argument to addTrace) to avoid a code snippet being printed.
-         * While the location of the name attribute is a good hint, the exact
-         * code there is irrelevant.
-         *
-         * Please keep in mind that error reporting is done on a best-effort
-         * basis in nix. There is no single accurate location for a derivation,
-         * as it often results from the composition of several functions
-         * (derivationStrict, derivation, mkDerivation, mkPythonModule, etc.)
-         *
-         * 2. We use TracePrint::Always so that users who have not enabled
+         * We use TracePrint::Always so that users who have not enabled
          * --show-trace will still get a full trace of the derivation
          * dependency chain that led to an evaluation error. The user may be
          * interested in the last item in the chain (the derivation with an
@@ -1483,14 +1473,7 @@ static void prim_derivationStrict(EvalState & state, CallSite callSite, Value * 
          * because they don't need the corresponding functionality), so
          * displaying the entire chain is worth the space.
          */
-        e.addTrace(
-            nullptr,
-            HintFmt(
-                "while evaluating derivation '%s'\n"
-                "  whose name attribute is located at %s",
-                drvName,
-                pos),
-            TracePrint::Always);
+        e.addTrace(nullptr, HintFmt("while evaluating derivation '%s'", drvName), TracePrint::Always);
         throw;
     }
 }
@@ -2075,16 +2058,17 @@ static RegisterPrimOp primop_storePath({
 
 static void prim_pathExists(EvalState & state, CallSite callSite, Value * const * args, Value & v)
 {
+    auto & arg = *args[0];
+
+    /* SourcePath doesn't know about trailing slash. */
+    state.forceValue(arg, noPos);
+    auto mustBeDir = arg.type() == nString && (arg.string_view().ends_with("/") || arg.string_view().ends_with("/."));
+
+    auto path = state.realisePath(noPos, arg, std::nullopt);
+
     try {
-        auto & arg = *args[0];
-
-        /* SourcePath doesn't know about trailing slash. */
-        state.forceValue(arg, noPos);
-        auto mustBeDir =
-            arg.type() == nString && (arg.string_view().ends_with("/") || arg.string_view().ends_with("/."));
-
         auto symlinkResolution = mustBeDir ? SymlinkResolution::Full : SymlinkResolution::Ancestors;
-        auto path = state.realisePath(noPos, arg, symlinkResolution);
+        path = path.resolveSymlinks(symlinkResolution);
 
         auto st = path.maybeLstat();
         auto exists = st && (!mustBeDir || st->type == SourceAccessor::tDirectory);
@@ -2466,8 +2450,7 @@ static const Value & fileTypeToString(EvalState & state, SourceAccessor::Type ty
         return res;
     }();
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wswitch-enum"
+    NIX_INCOMPLETE_SWITCH_BEGIN
     using enum SourceAccessor::Type;
     switch (type) {
     case tRegular:
@@ -2479,6 +2462,7 @@ static const Value & fileTypeToString(EvalState & state, SourceAccessor::Type ty
     default:
         return stringValues.unknown;
     }
+    NIX_INCOMPLETE_SWITCH_END
 }
 
 static void prim_readFileType(EvalState & state, CallSite callSite, Value * const * args, Value & v)
@@ -3206,10 +3190,10 @@ static RegisterPrimOp primop_attrValues({
 /* Dynamic version of the `.' operator. */
 void prim_getAttr(EvalState & state, CallSite callSite, Value * const * args, Value & v)
 {
-    auto attr =
-        state.forceStringNoCtx(*args[0], noPos, "while evaluating the first argument passed to builtins.getAttr");
+    state.forceStringNoCtx(*args[0], noPos, "while evaluating the first argument passed to builtins.getAttr");
     state.forceAttrs(*args[1], noPos, "while evaluating the second argument passed to builtins.getAttr");
-    auto i = state.getAttr(state.symbols.create(attr), args[1]->attrs(), "in the attribute set under consideration");
+    auto i =
+        state.getAttr(state.symbols.create(*args[0]), args[1]->attrs(), "in the attribute set under consideration");
     // !!! add to stack trace?
     if (state.countCalls && i->pos)
         state.attrSelects->try_emplace_or_visit(i->pos, 1, [](auto & j) { j.second++; });
@@ -3234,10 +3218,9 @@ static RegisterPrimOp primop_getAttr({
 /* Return position information of the specified attribute. */
 static void prim_unsafeGetAttrPos(EvalState & state, CallSite callSite, Value * const * args, Value & v)
 {
-    auto attr = state.forceStringNoCtx(
-        *args[0], noPos, "while evaluating the first argument passed to builtins.unsafeGetAttrPos");
+    state.forceStringNoCtx(*args[0], noPos, "while evaluating the first argument passed to builtins.unsafeGetAttrPos");
     state.forceAttrs(*args[1], noPos, "while evaluating the second argument passed to builtins.unsafeGetAttrPos");
-    auto i = args[1]->attrs()->get(state.symbols.create(attr));
+    auto i = args[1]->attrs()->get(state.symbols.create(*args[0]));
     if (!i)
         v.mkNull();
     else
@@ -3305,10 +3288,9 @@ void makePositionThunks(EvalState & state, const PosIdx pos, Value & line, Value
 /* Dynamic version of the `?' operator. */
 static void prim_hasAttr(EvalState & state, CallSite callSite, Value * const * args, Value & v)
 {
-    auto attr =
-        state.forceStringNoCtx(*args[0], noPos, "while evaluating the first argument passed to builtins.hasAttr");
+    state.forceStringNoCtx(*args[0], noPos, "while evaluating the first argument passed to builtins.hasAttr");
     state.forceAttrs(*args[1], noPos, "while evaluating the second argument passed to builtins.hasAttr");
-    v.mkBool(args[1]->attrs()->get(state.symbols.create(attr)));
+    v.mkBool(args[1]->attrs()->get(state.symbols.create(*args[0])));
 }
 
 static RegisterPrimOp primop_hasAttr({
@@ -3356,7 +3338,7 @@ static void prim_removeAttrs(EvalState & state, CallSite callSite, Value * const
     for (auto elem : args[1]->listView()) {
         state.forceStringNoCtx(
             *elem, noPos, "while evaluating the values of the second argument passed to builtins.removeAttrs");
-        names.emplace_back(state.symbols.create(elem->string_view()), nullptr);
+        names.emplace_back(state.symbols.create(*elem), nullptr);
     }
     std::sort(names.begin(), names.end());
 
@@ -3407,11 +3389,11 @@ static void prim_listToAttrs(EvalState & state, CallSite callSite, Value * const
 
         auto j = state.getAttr(state.s.name, v2->attrs(), "in a {name=...; value=...;} pair");
 
-        auto name = state.forceStringNoCtx(
+        state.forceStringNoCtx(
             *j->value,
             j->pos,
             "while evaluating the `name` attribute of an element of the list passed to builtins.listToAttrs");
-        auto sym = state.symbols.create(name);
+        auto sym = state.symbols.create(*j->value);
 
         // (ab)use Attr to store a Value * * instead of a Value *, so that we can stabilize the sort using the Value * *
         bindings[n] = Attr(sym, std::bit_cast<Value *>(&v2));
@@ -3555,8 +3537,8 @@ static RegisterPrimOp primop_intersectAttrs({
 
 static void prim_catAttrs(EvalState & state, CallSite callSite, Value * const * args, Value & v)
 {
-    auto attrName = state.symbols.create(
-        state.forceStringNoCtx(*args[0], noPos, "while evaluating the first argument passed to builtins.catAttrs"));
+    state.forceStringNoCtx(*args[0], noPos, "while evaluating the first argument passed to builtins.catAttrs");
+    auto attrName = state.symbols.create(*args[0]);
     state.forceList(*args[1], noPos, "while evaluating the second argument passed to builtins.catAttrs");
 
     SmallValueVector<nonRecursiveStackReservation> res(args[1]->listSize());
@@ -4360,9 +4342,9 @@ static void prim_groupBy(EvalState & state, CallSite callSite, Value * const * a
     for (auto vElem : args[1]->listView()) {
         Value res;
         state.callFunction(*args[0], *vElem, res, noPos);
-        auto name = state.forceStringNoCtx(
+        state.forceStringNoCtx(
             res, noPos, "while evaluating the return value of the grouping function passed to builtins.groupBy");
-        auto sym = state.symbols.create(name);
+        auto sym = state.symbols.create(res);
         auto vector = attrs.try_emplace<ValueVector>(sym, {}).first;
         vector->second.push_back(vElem);
     }

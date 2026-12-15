@@ -33,8 +33,7 @@
 #include "nix/store/build.hh"
 #include "nix/util/fun.hh"
 #include "man-pages.hh"
-
-extern char ** environ __attribute__((weak));
+#include "nix/util/system-error.hh"
 
 namespace nix {
 
@@ -627,12 +626,12 @@ static void main_nix_build(int argc, char ** argv)
                 // when nix-shell is run impure, we rehydrate it with the `p=$PATH` above
                 "unset PATH;"
                 "dontAddDisableDepTrack=1;\n"
-                + structuredAttrsRC +
-                "\n[ -e $stdenv/setup ] && source $stdenv/setup; "
                 "%3%"
-                "PATH=%4%:\"$PATH\"; "
-                "SHELL=%5%; "
-                "BASH=%5%; "
+                "\n[ -e $stdenv/setup ] && source $stdenv/setup; "
+                "%4%"
+                "PATH=%5%:\"$PATH\"; "
+                "SHELL=%6%; "
+                "BASH=%6%; "
                 "set +e; "
                 R"s([ -n "$PS1" -a -z "$NIX_SHELL_PRESERVE_PROMPT" ] && )s" +
                 (isRootUser()
@@ -641,11 +640,12 @@ static void main_nix_build(int argc, char ** argv)
                 "if [ \"$(type -t runHook)\" = function ]; then runHook shellHook; fi; "
                 "unset NIX_ENFORCE_PURITY; "
                 "shopt -u nullglob; "
-                "unset TZ; %6%"
+                "unset TZ; %7%"
                 "shopt -s execfail;"
-                "%7%",
+                "%8%",
                 escapeShellArgAlways(tmpDir.path().string()),
                 (pure ? "" : "p=$PATH; "),
+                structuredAttrsRC,
                 (pure ? "" : "PATH=$PATH:$p; unset p; "),
                 escapeShellArgAlways(std::filesystem::path(*shell).parent_path().string()),
                 escapeShellArgAlways(*shell),
@@ -654,17 +654,9 @@ static void main_nix_build(int argc, char ** argv)
         vomit("Sourcing nix-shell with file %s and contents:\n%s", rcfile, rc);
         writeFile(rcfile, rc);
 
-        Strings envStrs;
-        for (auto & i : env)
-            /* TODO: Check that `i.first` doesn't contain an `=` sign. Or maybe factor out the environment
-               strings preparation code. */
-            envStrs.push_back(i.first + "=" + i.second);
-
         auto args = interactive ? Strings{"bash", "--rcfile", rcfile} : Strings{"bash", rcfile};
 
-        auto envPtrs = stringsToCharPtrs(envStrs);
-
-        environ = envPtrs.data();
+        replaceEnv(env);
 
         auto argPtrs = stringsToCharPtrs(args);
 

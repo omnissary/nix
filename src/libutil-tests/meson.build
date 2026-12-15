@@ -36,6 +36,7 @@ sources = files(
   'args.cc',
   'base-n.cc',
   'bump-memory-resource.cc',
+  'canon-path-algebra.cc',
   'canon-path.cc',
   'checked-arithmetic.cc',
   'chunked-vector.cc',
@@ -44,6 +45,7 @@ sources = files(
   'config.cc',
   'current-process.cc',
   'environment-variables.cc',
+  'error.cc',
   'executable-path.cc',
   'file-content-address.cc',
   'file-descriptor.cc',
@@ -64,6 +66,8 @@ sources = files(
   'nar-listing.cc',
   'nix_api_util.cc',
   'nix_api_util_internal.cc',
+  'os-canon-path.cc',
+  'os-filename.cc',
   'pool.cc',
   'position.cc',
   'processes.cc',
@@ -90,13 +94,24 @@ if host_machine.system() == 'darwin'
   subdir('darwin')
 endif
 
+if host_machine.system() == 'linux'
+  subdir('linux')
+endif
+
 include_dirs = [ include_directories('.') ]
 
 if build_unit_tests
+  rapidcheck = dependency('rapidcheck')
   unit_dependencies = fuzz_dependencies + [
     dependency('nix-util-c'),
     dependency('nix-util-test-support'),
-    dependency('rapidcheck'),
+    rapidcheck,
+    # See ../libutil-test-support/meson.build
+    cxx.find_library(
+      'rapidcheck',
+      dirs : [ rapidcheck.get_variable('libdir') ],
+      static : get_option('default_library') == 'static',
+    ),
     dependency('gtest', main : false),
     dependency('gmock'),
     dependency('libzstd', version : '>= 1.4.0'),
@@ -116,8 +131,7 @@ if build_unit_tests
     config_priv_h,
     dependencies : unit_dependencies,
     include_directories : include_dirs,
-    # TODO: -lrapidcheck, see ../libutil-support/build.meson
-    link_args : linker_export_flags + [ '-lrapidcheck' ],
+    link_args : linker_export_flags,
     install : true,
     cpp_pch : do_pch ? [ 'pch/precompiled-headers.hh' ] : [],
   )

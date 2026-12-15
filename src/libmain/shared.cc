@@ -9,6 +9,8 @@
 #include "nix/main/loggers.hh"
 #include "nix/util/signals.hh"
 #include "nix/util/util.hh"
+#include "nix/util/terminal.hh"
+#include "nix/util/system-error.hh"
 
 #include <algorithm>
 #include <iostream>
@@ -20,6 +22,7 @@
 #include <signal.h>
 
 #ifndef _WIN32
+#  include <fcntl.h>
 #  include <sys/resource.h>
 #endif
 #ifdef __APPLE__
@@ -38,8 +41,6 @@
 #include "nix/expr/config.hh"
 
 namespace nix {
-
-char ** savedArgv;
 
 static bool gcWarning = true;
 
@@ -372,7 +373,7 @@ void printVersion(const std::string & programName)
 
 RunPager::RunPager()
 {
-    if (!isatty(STDOUT_FILENO))
+    if (!isOutputARealTerminal(StandardOutputStream::Stdout))
         return;
     char * pager = getenv("NIX_PAGER");
     if (!pager)

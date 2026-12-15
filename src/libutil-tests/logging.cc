@@ -2,6 +2,7 @@
 #include "nix/util/tests/characterization.hh"
 #include "nix/util/serialise.hh"
 #include "nix/util/tests/capture-logging.hh"
+#include "nix/util/system-error.hh"
 
 #include <gtest/gtest.h>
 
@@ -23,7 +24,6 @@ namespace nix {
     TEST(logEI, capturesBasicProperties) {
 
         MakeError(TestError, Error);
-        ErrorInfo::programName = std::optional("error-unit-test");
 
         try {
             throw TestError("an error for testing purposes");
@@ -56,7 +56,6 @@ namespace nix {
     TEST(logEI, appendingHintsToPreviousError) {
 
         MakeError(TestError, Error);
-        ErrorInfo::programName = std::optional("error-unit-test");
 
         try {
             auto e = Error("initial error");
@@ -77,7 +76,6 @@ namespace nix {
     TEST(logEI, picksUpSystemErrorExitCode) {
 
         MakeError(TestError, Error);
-        ErrorInfo::programName = std::optional("error-unit-test");
 
         try {
             auto x = readFile(-1);
@@ -511,7 +509,7 @@ TEST_P(JSONLogMessageCharacterisationTest, writesExpectedLogs)
         /*parent=*/0);
 
     std::map<ActivityId, Activity> activities;
-    FdSource input(inputFd.get());
+    FdSource input(inputFd.value().get());
 
     while (true) {
         try {
@@ -522,7 +520,7 @@ TEST_P(JSONLogMessageCharacterisationTest, writesExpectedLogs)
         }
     }
 
-    lseek(tempFile.get(), 0, SEEK_SET);
+    ASSERT_TRUE(seek(tempFile.get(), 0, SEEK_SET));
 
     writeTest(testStem + ".log", [expected = readFile(tempFile.get())]() -> std::string { return expected; });
 }

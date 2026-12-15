@@ -2,14 +2,17 @@
 #include "nix/util/util.hh"
 #include "nix/util/file-system.hh"
 #include "nix/util/processes.hh"
+#include "nix/util/system-error.hh"
 
 #include "linux-namespaces-private.hh"
 
 #include <mutex>
-#include <sys/resource.h>
 
+#include <sys/resource.h>
 #include <sys/mount.h>
 #include <sys/statvfs.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace nix {
 

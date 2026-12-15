@@ -1,4 +1,5 @@
 #include "nix/cmd/command.hh"
+#include "nix/util/system-error.hh"
 
 #include "cli-config-private.hh"
 #include "nix/util/config-global.hh"
@@ -257,6 +258,9 @@ static StorePath getDerivationEnvironment(ref<Store> store, ref<Store> evalStore
     /* Remove derivation checks. */
     if (drv.structuredAttrs) {
         drv.structuredAttrs->structuredAttrs.erase("outputChecks");
+        /* `unparse` writes `verbatim` when it is set, so keeping it
+           would also keep `outputChecks`. */
+        drv.structuredAttrs->verbatim.reset();
     } else {
         drv.env.erase("allowedReferences");
         drv.env.erase("allowedRequisites");
@@ -302,8 +306,8 @@ static StorePath getDerivationEnvironment(ref<Store> store, ref<Store> evalStore
 
     // `get-env.sh` will write its JSON output to an arbitrary output
     // path, so return the first non-empty output path.
-    for (auto & [_0, path] : deepQueryDerivationOutputMap(*evalStore, shellDrvPath)) {
-        auto accessor = evalStore->requireStoreObjectAccessor(path);
+    for (auto & [_0, path] : deepQueryDerivationOutputMap(*store, shellDrvPath, &*evalStore)) {
+        auto accessor = store->requireStoreObjectAccessor(path);
         if (auto st = accessor->maybeLstat(CanonPath::root); st && st->fileSize.value_or(0))
             return path;
     }

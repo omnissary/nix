@@ -1,5 +1,6 @@
 #include "nix/util/serialise.hh"
 #include "nix/util/config.hh"
+#include "nix/util/finally.hh"
 
 #include <boost/context/detail/exception.hpp>
 #include <gtest/gtest.h>
@@ -37,12 +38,30 @@ TEST(readString, roundTrip)
     }
 }
 
+TEST(readString, veryLargeString)
+{
+    const std::string::size_type expectedSize = 1024u * 1024u * 1024u;
+
+    auto source = sinkToSource([size = expectedSize](Sink & sink) mutable {
+        sink << size;
+        std::array<char, 1024 * 64> data{};
+        std::memset(data.data(), 'a', data.size());
+        while (size != 0) {
+            auto n = std::min(data.size(), size);
+            sink(std::string_view(data.data(), n));
+            size -= n;
+        }
+    });
+
+    EXPECT_EQ(readString(*source).size(), expectedSize);
+}
+
 TEST(readString, bogusLengthDoesNotPreallocate)
 {
-    // 1 TiB length prefix followed by EOF: must fail on the read, not by
-    // allocating (and zeroing) the announced size up front.
+    // Overly large string reads must not allocate up-front. We send the length-prefix
+    // that's larger than available address space.
     StringSink sink;
-    sink << (uint64_t(1) << 40);
+    sink << (sizeof(void *) == 8 ? uint64_t(1) << 40 : (uint64_t(1) << 31) - 2);
     StringSource source(sink.s);
     EXPECT_THROW(readString(source), EndOfFile);
 }
@@ -84,6 +103,19 @@ TEST(readPadding, works)
             EXPECT_THROW(readPadding(len, *makeNumSource(val)), SerialisationError);
         }
     }
+}
+
+TEST(sourceToSink, empty)
+{
+    bool called = false;
+    StringSink sinkS;
+    auto sink = sourceToSink([&](Source & source) {
+        called = true;
+        source.drainInto(sinkS, 0);
+    });
+    sink->finish();
+    ASSERT_TRUE(called);
+    ASSERT_TRUE(sinkS.s.empty());
 }
 
 // The following test catches the bug only under fcontext backend,

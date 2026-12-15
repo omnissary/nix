@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <limits>
+#include <fcntl.h>
 #include <map>
 
 #include <strings.h> // for strcasecmp
@@ -34,11 +35,6 @@ public:
 static ArchiveSettings archiveSettings;
 
 static GlobalConfig::Register rArchiveSettings(&archiveSettings);
-
-/* Maximum directory nesting depth for dumpPath()/parseDump(). Bounds
-   stack usage so deep trees cannot overflow the (possibly coroutine)
-   stack these run on. */
-static constexpr size_t narMaxDepth = 64;
 
 PathFilter defaultPathFilter = [](const std::string &) { return true; };
 

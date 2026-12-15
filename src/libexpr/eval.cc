@@ -28,7 +28,9 @@
 #include "nix/fetchers/input-cache.hh"
 #include "nix/util/current-process.hh"
 
+NIX_INCOMPLETE_SWITCH_BEGIN
 #include "parser-tab.hh"
+NIX_INCOMPLETE_SWITCH_END
 
 #include <algorithm>
 #include <cstddef>
@@ -87,7 +89,8 @@ static const char * makeImmutableString(std::string_view s)
 
 StringData & StringData::alloc(EvalMemory & mem, size_t size)
 {
-    void * t = mem.allocBytes<char, sizeof(StringData) + 1>(size);
+    /* String contents never contain pointers, so the GC need not scan them. */
+    void * t = mem.allocBytesAtomic<char, sizeof(StringData) + 1>(size);
     auto res = new (t) StringData(size);
     return *res;
 }
@@ -172,9 +175,7 @@ std::string_view showType(ValueType type, bool withArticle)
 
 std::string showType(const Value & v)
 {
-// Allow selecting a subset of enum values
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wswitch-enum"
+    NIX_INCOMPLETE_SWITCH_BEGIN
     switch (v.getInternalType()) {
     case tString:
         return v.context() ? "a string with context" : "a string";
@@ -191,14 +192,12 @@ std::string showType(const Value & v)
     default:
         return std::string(showType(v.type()));
     }
-#pragma GCC diagnostic pop
+    NIX_INCOMPLETE_SWITCH_END
 }
 
 PosIdx Value::determinePos(const PosIdx pos) const
 {
-// Allow selecting a subset of enum values
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wswitch-enum"
+    NIX_INCOMPLETE_SWITCH_BEGIN
     switch (getInternalType()) {
     case tAttrs:
         return attrs()->pos;
@@ -209,7 +208,7 @@ PosIdx Value::determinePos(const PosIdx pos) const
     default:
         return pos;
     }
-#pragma GCC diagnostic pop
+    NIX_INCOMPLETE_SWITCH_END
 }
 
 bool Value::isTrivial() const
@@ -228,7 +227,7 @@ static Symbol getName(const AttrName & name, EvalState & state, Env & env)
         Value nameValue;
         name.expr->eval(state, env, nameValue);
         state.forceStringNoCtx(nameValue, name.expr->getPos(), "while evaluating an attribute name");
-        return state.symbols.create(nameValue.string_view());
+        return state.symbols.create(nameValue);
     }
 }
 
@@ -332,7 +331,12 @@ EvalState::EvalState(
     , functionCalls(make_ref<decltype(functionCalls)::element_type>())
     , attrSelects(make_ref<decltype(attrSelects)::element_type>())
 {
-#ifndef _WIN32
+    /* On darwin, we increase the primary thread's stack size via a linker option.
+       Note that this helps us in using posix_spawn for spawning processes since we don't have
+       to do non-standard housekeeping in the child to restore the rlimit.
+       Ideally we'd just run evaluation on a separate thread whose stack size we control fully. */
+
+#if !(defined(__APPLE__) || defined(_WIN32))
     static std::once_flag stackSizeBumped;
     std::call_once(stackSizeBumped, []() {
         // Increase the default stack size for the evaluator and for
@@ -1362,7 +1366,7 @@ void ExprAttrs::eval(EvalState & state, Env & env, Value & v)
         if (nameVal.type() == nNull)
             continue;
         state.forceStringNoCtx(nameVal, i.pos, "while evaluating the name of a dynamic attribute");
-        auto nameSym = state.symbols.create(nameVal.string_view());
+        auto nameSym = state.symbols.create(nameVal);
         if (sort)
             // FIXME: inefficient
             bindings.bindings->sort();
@@ -2572,7 +2576,8 @@ BackedStringView EvalState::coerceToString(
                    which peel path (`__toString` or `outPath`) got us
                    here. */
                 return coerceToString(
-                    pos, *peeled, context, errorCtx, coerceMore, copyToStore, /*canonicalizePath=*/true);
+                           pos, *peeled, context, errorCtx, coerceMore, copyToStore, /*canonicalizePath=*/true)
+                    .toOwned();
             });
     }
 
@@ -3496,17 +3501,14 @@ std::ostream & operator<<(std::ostream & str, const ExternalValueBase & v)
     return v.print(str);
 }
 
-void forceNoNullByte(std::string_view s, std::function<Pos()> pos)
+void throwNullByteError(std::string_view s, const PosTable * positions, PosIdx pos)
 {
-    if (s.find('\0') != s.npos) {
-        using namespace std::string_view_literals;
-        auto str = replaceStrings(std::string(s), "\0"sv, "␀"sv);
-        Error error("input string '%s' cannot be represented as Nix string because it contains null bytes", str);
-        if (pos) {
-            error.atPos(pos());
-        }
-        throw std::move(error);
-    }
+    using namespace std::string_view_literals;
+    auto str = replaceStrings(std::string(s), "\0"sv, "␀"sv);
+    Error error("input string '%s' cannot be represented as Nix string because it contains null bytes", str);
+    if (positions)
+        error.atPos((*positions)[pos]);
+    throw std::move(error);
 }
 
 } // namespace nix

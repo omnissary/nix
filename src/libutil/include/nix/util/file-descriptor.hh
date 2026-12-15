@@ -9,14 +9,21 @@
  * @ref file-system-at.hh.
  */
 
-#include "nix/util/canon-path.hh"
 #include "nix/util/error.hh"
-#include "nix/util/os-string.hh"
+#include "nix/util/result.hh"
+#include "nix/util/system-error.hh"
 
 #ifdef _WIN32
 #  define WIN32_LEAN_AND_MEAN
 #  include <windows.h>
+#  include <io.h>
 #endif
+
+#include <sys/types.h>
+
+#include <span>
+#include <cstddef>
+#include <type_traits>
 
 namespace nix {
 
@@ -258,16 +265,33 @@ class AutoCloseFD
 {
     Descriptor fd;
 public:
-    AutoCloseFD();
-    AutoCloseFD(Descriptor fd);
+    AutoCloseFD() noexcept
+        : fd(INVALID_DESCRIPTOR)
+    {
+    }
+
+    AutoCloseFD(Descriptor fd) noexcept
+        : fd(fd)
+    {
+    }
+
     AutoCloseFD(const AutoCloseFD & fd) = delete;
     AutoCloseFD(AutoCloseFD && fd) noexcept;
     ~AutoCloseFD();
     AutoCloseFD & operator=(const AutoCloseFD & fd) = delete;
     // NOLINTNEXTLINE(performance-noexcept-move-constructor) - technically can throw because of close()
     AutoCloseFD & operator=(AutoCloseFD && fd);
-    Descriptor get() const noexcept;
-    explicit operator bool() const noexcept;
+
+    Descriptor get() const noexcept
+    {
+        return fd;
+    }
+
+    explicit operator bool() const noexcept
+    {
+        return fd != INVALID_DESCRIPTOR;
+    }
+
     Descriptor release() noexcept;
     void close();
 
@@ -295,6 +319,13 @@ public:
  * description as the original.
  */
 AutoCloseFD dupDescriptor(Descriptor fd);
+
+/**
+ * Open a /dev/null file descriptor as read/write.
+ *
+ * @throws SystemError on error.
+ */
+AutoCloseFD openNullFD();
 
 class Pipe
 {
@@ -377,14 +408,16 @@ void setHandleInheritability(Descriptor fd, bool inherit);
 
 MakeError(EndOfFile, Error);
 
-#ifdef _WIN32
-
 /**
- * Windows specific replacement for POSIX `lseek` that operates on a `HANDLE` and not
- * a file descriptor.
+ * Like POSIX `lseek`, on every platform.
+ *
+ * @param whence Whence [from where] to apply the offset. This
+ * position plus the offset is where to seek in the file. Must be one of
+ * `SEEK_SET`, `SEEK_CUR` or `SEEK_END`.
+ *
+ * @return The new offset, or on failure the native error code, which
+ * `NativeSysError` can be constructed from.
  */
-off_t lseek(Descriptor fd, off_t offset, int whence);
-
-#endif
+Result<off_t, NativeError> seek(Descriptor fd, off_t offset, int whence);
 
 } // namespace nix

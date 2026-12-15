@@ -29,7 +29,7 @@ jobs:
       with:
         fetch-depth: 0
         persist-credentials: false
-    - uses: ./.github/actions/install-nix-action
+    - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
       with:
         dogfood: ${{ github.event_name == 'workflow_dispatch' && inputs.dogfood || github.event_name != 'workflow_dispatch' }}
         extra_nix_config:
@@ -45,7 +45,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ./.github/actions/install-nix-action
+      - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
         with:
           dogfood: ${{ github.event_name == 'workflow_dispatch' && inputs.dogfood || github.event_name != 'workflow_dispatch' }}
           extra_nix_config: experimental-features = nix-command flakes
@@ -76,7 +76,7 @@ jobs:
             primary: true
             stdenv: stdenv
           - scenario: on macos
-            runs-on: macos-14
+            runs-on: macos-15
             os: darwin
             instrumented: false
             primary: true
@@ -95,7 +95,7 @@ jobs:
       with:
         fetch-depth: 0
         persist-credentials: false
-    - uses: ./.github/actions/install-nix-action
+    - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
       with:
         github_token: ${{ secrets.GITHUB_TOKEN }}
         dogfood: ${{ github.event_name == 'workflow_dispatch' && inputs.dogfood || github.event_name != 'workflow_dispatch' }}
@@ -115,8 +115,6 @@ jobs:
         INSTRUMENTED: ${{ matrix.instrumented }}
         STDENV: ${{ matrix.stdenv }}
     - name: Run root unit tests
-      # Root* unit tests are currently only defined for Darwin.
-      if: matrix.os == 'darwin'
       run: |
         nix build --file ci/gha/tests/wrapper.nix nixComponentsInstrumented.nix-util-tests -L $NIX_BUILD_FLAGS --out-link result-root-tests
         sudo -n ./result-root-tests/bin/nix-util-tests --gtest_filter='Root*'
@@ -158,13 +156,13 @@ jobs:
       with:
         fetch-depth: 0
         persist-credentials: false
-    - uses: ./.github/actions/install-nix-action
+    - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
       with:
         github_token: ${{ secrets.GITHUB_TOKEN }}
         dogfood: ${{ github.event_name == 'workflow_dispatch' && inputs.dogfood || github.event_name != 'workflow_dispatch' }}
     - name: Build and test Windows components
       run: |
-        nix build --file ci/gha/tests/windows.nix crossBuild unitTests.nix-util-tests -L
+        nix build --file ci/gha/tests/windows.nix crossBuild unitTests -L
 
   installer_test:
     needs: [tests]
@@ -177,7 +175,7 @@ jobs:
             os: linux
             nix-installer: false
           - scenario: on macos
-            runs-on: macos-14
+            runs-on: macos-15
             os: darwin
             nix-installer: false
           - scenario: on ubuntu (rust)
@@ -185,7 +183,7 @@ jobs:
             os: linux
             nix-installer: true
           - scenario: on macos (rust)
-            runs-on: macos-14
+            runs-on: macos-15
             os: darwin
             nix-installer: true
     name: installer test ${{ matrix.scenario }}
@@ -202,7 +200,7 @@ jobs:
     - name: Looking up the installer tarball URL
       id: installer-tarball-url
       run: echo "installer-url=file://$GITHUB_WORKSPACE/out" >> "$GITHUB_OUTPUT"
-    - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+    - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
       if: ${{ !matrix.nix-installer }}
       with:
         install_url: ${{ format('{0}/install', steps.installer-tarball-url.outputs.installer-url) }}
@@ -234,7 +232,7 @@ jobs:
       with:
         fetch-depth: 0
         persist-credentials: false
-    - uses: ./.github/actions/install-nix-action
+    - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
       with:
         github_token: ${{ secrets.GITHUB_TOKEN }}
         dogfood: ${{ github.event_name == 'workflow_dispatch' && inputs.dogfood || github.event_name != 'workflow_dispatch' }}
@@ -273,7 +271,7 @@ jobs:
         id: installer-tarball-url
         run: |
           echo "installer-url=file://$GITHUB_WORKSPACE/out" >> "$GITHUB_OUTPUT"
-      - uses: cachix/install-nix-action@13d8dd58da0234aa297dedd986986ccb8e7f3e24 # v31.11.1
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
         with:
           install_url: ${{ format('{0}/install', steps.installer-tarball-url.outputs.installer-url) }}
           install_options: ${{ format('--tarball-url-prefix {0}', steps.installer-tarball-url.outputs.installer-url) }}
@@ -294,7 +292,7 @@ jobs:
       with:
         fetch-depth: 0
         persist-credentials: false
-    - uses: ./.github/actions/install-nix-action
+    - uses: ./.github/actions/install-nix-action # zizmor: ignore[self-repository]
       with:
         github_token: ${{ secrets.GITHUB_TOKEN }}
         dogfood: ${{ github.event_name == 'workflow_dispatch' && inputs.dogfood || github.event_name != 'workflow_dispatch' }}

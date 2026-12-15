@@ -2,6 +2,15 @@
 #include "nix/util/file-system.hh"
 #include "nix/util/processes.hh"
 #include "nix/util/tests/gmock-matchers.hh"
+#include "nix/util/tests/result.hh"
+#include "nix/util/system-error.hh"
+
+#ifdef _WIN32
+#  include "nix/util/tests/wine.hh"
+#  include "nix/util/windows-environment.hh"
+#else
+#  include <fcntl.h>
+#endif
 
 #include <gtest/gtest.h>
 #include <gmock/gmock.h>
@@ -30,14 +39,13 @@ protected:
 TEST_F(FSSourceAccessorTest, works)
 {
 #ifdef _WIN32
-    GTEST_SKIP() << "Broken on Windows";
+    if (windows::isWine() && !windows::wineSymlinksSupported(tmpDir))
+        GTEST_SKIP() << "Wine doesn't seem to be able to create symlinks here";
 #endif
     {
         RestoreSink sink(false);
         sink.dstPath = tmpDir;
-#ifndef _WIN32
-        sink.dirFd = openDirectory(tmpDir, FinalSymlink::Follow);
-#endif
+        sink.dirFd = testing::valueOrFail(openDirectory(tmpDir, FinalSymlink::Follow));
         sink.createDirectory(CanonPath("subdir"));
         sink.createRegularFile(CanonPath("file1"), [](CreateRegularFileSink & crf) { crf("content1"); });
         sink.createRegularFile(CanonPath("subdir/file2"), [](CreateRegularFileSink & crf) { crf("content2"); });
@@ -84,7 +92,8 @@ TEST_F(FSSourceAccessorTest, works)
 TEST_F(FSSourceAccessorTest, invalidateCacheDropsStaleDirFds)
 {
 #ifdef _WIN32
-    GTEST_SKIP() << "fd-based accessor is Unix-only";
+    if (windows::isWine() && !windows::wineSymlinksSupported(tmpDir))
+        GTEST_SKIP() << "Wine doesn't seem to be able to create symlinks here";
 #endif
     auto accessor = makeFSSourceAccessor(tmpDir);
 
@@ -107,6 +116,82 @@ TEST_F(FSSourceAccessorTest, invalidateCacheDropsStaleDirFds)
     EXPECT_THAT(accessor, testing::HasSymlink(CanonPath("a/b/l"), "g"));
 }
 
+/* At the moment, the dir-fd cache resolves a miss by walking up to the deepest cached
+   ancestor and re-anchoring the rest of the path onto it. Nothing else
+   exercises that: the tests above only ever read a single branch, so the
+   lookup either hits exactly or starts from the root.
+
+   Only uses the `SourceAccessor` interface, so this runs on Windows too, which
+   uses the same accessor. */
+TEST_F(FSSourceAccessorTest, dirFdCacheReanchorsOnIntermediateHit)
+{
+    /* Siblings deliberately share a length, so that a component comparison
+       which only looked at sizes would confuse them. */
+    createDirs(tmpDir / "aaa" / "bbb" / "ccc");
+    createDirs(tmpDir / "aaa" / "bbb" / "ddd");
+    createDirs(tmpDir / "aaa" / "zzz");
+    writeFile(tmpDir / "aaa" / "bbb" / "ccc" / "f", "in-ccc");
+    writeFile(tmpDir / "aaa" / "bbb" / "ddd" / "f", "in-ddd");
+    writeFile(tmpDir / "aaa" / "zzz" / "f", "in-zzz");
+
+    auto accessor = makeFSSourceAccessor(tmpDir);
+
+    /* Populate the cache all the way down one branch. */
+    EXPECT_THAT(accessor, testing::HasContents(CanonPath("aaa/bbb/ccc/f"), "in-ccc"));
+
+    /* Sibling of the deepest cached directory: misses, re-anchors on `aaa/bbb`. */
+    EXPECT_THAT(accessor, testing::HasContents(CanonPath("aaa/bbb/ddd/f"), "in-ddd"));
+
+    /* Shallower sibling: re-anchors on `aaa` instead. */
+    EXPECT_THAT(accessor, testing::HasContents(CanonPath("aaa/zzz/f"), "in-zzz"));
+
+    /* Re-read everything, now served from the cache rather than walked. */
+    EXPECT_THAT(accessor, testing::HasContents(CanonPath("aaa/bbb/ccc/f"), "in-ccc"));
+    EXPECT_THAT(accessor, testing::HasContents(CanonPath("aaa/bbb/ddd/f"), "in-ddd"));
+    EXPECT_THAT(accessor, testing::HasContents(CanonPath("aaa/zzz/f"), "in-zzz"));
+
+    /* A genuine miss under a cached ancestor must stay a miss. */
+    EXPECT_FALSE(accessor->pathExists(CanonPath("aaa/bbb/eee/f")));
+    EXPECT_FALSE(accessor->pathExists(CanonPath("aaa/bbb/ccc/nope")));
+}
+
+/* Directories that are traversable but not listable (mode 0111) should
+   still be usable, both as the accessor's root and as intermediate
+   directories, since resolving paths through them only needs search
+   permission. See https://github.com/NixOS/nix/issues/16164. */
+TEST_F(FSSourceAccessorTest, searchOnlyDirectories)
+{
+#if !defined(O_SEARCH) && !defined(O_PATH)
+    GTEST_SKIP() << "needs `O_SEARCH` or `O_PATH` to open directories without read permission";
+#else
+    if (geteuid() == 0)
+        GTEST_SKIP() << "root bypasses permission checks";
+
+    createDirs(tmpDir / "root" / "mid" / "sub");
+    writeFile(tmpDir / "root" / "mid" / "sub" / "f", "content");
+
+    chmod(tmpDir / "root", 0100);
+    chmod(tmpDir / "root" / "mid", 0100);
+
+    /* Search-only accessor root (#16164). */
+    auto accessor = makeFSSourceAccessor(tmpDir / "root");
+    /* Path resolution through a search-only intermediate directory (#16165). */
+    EXPECT_THAT(accessor, testing::HasContents(CanonPath("mid/sub/f"), "content"));
+    /* A readable directory can be listed even if its parent is search-only. */
+    EXPECT_THAT(accessor, testing::HasDirectory(CanonPath("mid/sub"), std::set<std::string>{"f"}));
+    /* `fstat` on the search-only root descriptor itself. */
+    EXPECT_EQ(accessor->lstat(CanonPath::root).type, SourceAccessor::tDirectory);
+    /* `fstatat` relative to the search-only root descriptor. */
+    EXPECT_EQ(accessor->lstat(CanonPath("mid")).type, SourceAccessor::tDirectory);
+
+    /* Listing them still requires read permission. */
+    EXPECT_THAT(
+        [&] { accessor->readDirectory(CanonPath::root); }, testing::ThrowsSystemError(std::errc::permission_denied));
+    EXPECT_THAT(
+        [&] { accessor->readDirectory(CanonPath("mid")); }, testing::ThrowsSystemError(std::errc::permission_denied));
+#endif
+}
+
 /* ----------------------------------------------------------------------------
  * RestoreSink non-directory at root (no dirFd)
  * --------------------------------------------------------------------------*/
@@ -127,7 +212,8 @@ TEST_F(FSSourceAccessorTest, RestoreSinkRegularFileAtRoot)
 TEST_F(FSSourceAccessorTest, RestoreSinkSymlinkAtRoot)
 {
 #ifdef _WIN32
-    GTEST_SKIP() << "symlinks have some problems under Wine";
+    if (windows::isWine() && !windows::wineSymlinksSupported(tmpDir))
+        GTEST_SKIP() << "Wine doesn't seem to be able to create symlinks here";
 #endif
     auto linkPath = tmpDir / "rootlink";
     {

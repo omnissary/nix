@@ -266,13 +266,13 @@ rec {
             # override nixDependencies easily.
             libgit2 = self.callPackage (
               { pkgs, fetchFromGitHub }:
-              pkgs.libgit2.overrideAttrs {
+              pkgs.libgit2.overrideAttrs rec {
                 version = "2.0.0-rc.1";
                 src = fetchFromGitHub {
                   owner = "libgit2";
                   repo = "libgit2";
-                  rev = "ae45d0d168f7e8dbfdb8c623589cb51caac96ab3";
-                  hash = "sha256-3sbqHm37SOwBeFgtjI2DLN6kx1F7G2N1m6rRIkqDXNI=";
+                  tag = "v${version}";
+                  hash = "sha256-J3e9BGk0L3Fd1wLW0B969T5IzK0km6rnVLLNqAGFuTE=";
                 };
               }
             ) { };
@@ -342,16 +342,16 @@ rec {
     let
       components = nixComponentsFor.${system}.native;
       pkgs = components._pkgs;
-      # Embed the native (glibc) Nix even though the Linux installer
-      # binary is static/musl.
       tarball = pkgs.callPackage ./nix-installer/tarball.nix {
         # Not nix-cli because we want manual pages too.
         nix = components.nix-everything;
       };
-      builder = if pkgs.stdenv.hostPlatform.isLinux then pkgs.pkgsStatic else pkgs;
     in
-    builder.callPackage ./nix-installer {
+    pkgs.pkgsStatic.callPackage ./nix-installer {
       inherit tarball;
+      # pkgsStatic.buildPackages doesn't seem to work on macOS and cctools/sigtool
+      # there end up with prefixed binaries which break code signing.
+      inherit (pkgs.darwin) cctools sigtool;
     }
   );
 

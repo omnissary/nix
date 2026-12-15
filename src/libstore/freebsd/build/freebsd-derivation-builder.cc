@@ -6,6 +6,7 @@
 #include "nix/util/freebsd-jail.hh"
 #include "nix/util/util.hh"
 #include "nix/store/filetransfer.hh"
+#include "nix/util/system-error.hh"
 
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +21,7 @@
 #include <sys/jail.h>
 #include <sys/sockio.h>
 #include <jail.h>
+#include <fcntl.h>
 
 namespace nix {
 
@@ -282,7 +284,7 @@ void ChrootFreeBSDDerivationBuilder::prepareSandbox()
             createDirs(path);
         } else if (S_ISLNK(maybeSt->st_mode)) {
             createDirs(path.parent_path());
-            copyFile(chrootPath.source, path, /*andDelete=*/false, /*contents=*/false);
+            copyFile(chrootPath.source, path, /*contents=*/false);
             continue;
         } else {
             createDirs(path.parent_path());
@@ -342,7 +344,7 @@ void ChrootFreeBSDDerivationBuilder::prepareSandbox()
                 //
                 // I also just generally feel icky about modifying sandbox state under a build,
                 // even though it really shouldn't be a big deal. -K900
-                copyFile(path, chrootRootDir / path.relative_path(), false, true);
+                copyFile(path, chrootRootDir / path.relative_path(), true);
             }
         }
 
@@ -351,10 +353,7 @@ void ChrootFreeBSDDerivationBuilder::prepareSandbox()
             // It should be even less likely to change during the build than resolv.conf.
             createDirs(chrootRootDir / "etc/ssl/certs");
             copyFile(
-                fileTransferSettings.caFile.get().value(),
-                chrootRootDir / "etc/ssl/certs/ca-certificates.crt",
-                false,
-                true);
+                fileTransferSettings.caFile.get().value(), chrootRootDir / "etc/ssl/certs/ca-certificates.crt", true);
         }
     }
 }

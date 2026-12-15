@@ -1,6 +1,7 @@
 #include "nix/store/build/derivation-builder.hh"
 #include "nix/util/configuration.hh"
 #include "nix/util/file-system-at.hh"
+#include "nix/util/os-filename.hh"
 #include "nix/util/file-system.hh"
 #include "nix/store/local-store.hh"
 #include "nix/util/processes.hh"
@@ -13,6 +14,7 @@
 #include "nix/store/build/derivation-env-desugar.hh"
 #include "nix/util/terminal.hh"
 #include "nix/store/filetransfer.hh"
+#include "nix/util/system-error.hh"
 
 #include <sys/un.h>
 #include <fcntl.h>
@@ -274,9 +276,9 @@ std::optional<Descriptor> UnixDerivationBuilderImpl::startBuild()
 
     /* The TOCTOU between the previous mkdir call and this open call is unavoidable due to
        POSIX semantics.*/
-    tmpDirFd = openDirectory(tmpDir, FinalSymlink::DontFollow);
-    if (!tmpDirFd)
-        throw SysError("failed to open the build temporary directory descriptor %1%", PathFmt(tmpDir));
+    tmpDirFd = valueOr(openDirectory(tmpDir, FinalSymlink::DontFollow), [&](auto err) {
+        throw SysError(err, "failed to open the build temporary directory descriptor %1%", PathFmt(tmpDir));
+    });
 
     chownToBuilder(tmpDirFd.get(), tmpDir);
 
@@ -612,7 +614,8 @@ void UnixDerivationBuilderImpl::initEnv()
 
     /* Add extra files, similar to `finalEnv` */
     for (const auto & [fileName, value] : desugaredEnv.extraFiles) {
-        writeBuilderFile(fileName, rewriteStrings(value, inputRewrites));
+        writeBuilderFile(
+            OsFilename::fromPathThrowing(std::filesystem::path(fileName)), rewriteStrings(value, inputRewrites));
     }
 
     /* For convenience, set an environment pointing to the top build
@@ -826,17 +829,13 @@ void UnixDerivationBuilderImpl::chownToBuilder(int fd, const std::filesystem::pa
         throw SysError("cannot change ownership of file %1%", PathFmt(path));
 }
 
-void UnixDerivationBuilderImpl::writeBuilderFile(const std::string & name, std::string_view contents)
+void UnixDerivationBuilderImpl::writeBuilderFile(const OsFilename & name, std::string_view contents)
 {
-    /* Path must be the same after normalisation. This is an additional sanity check in addition to
-       existing parsing checks for non-structured attrs exportReferencesGraph. In practice we only expect
-       a single path component without any `..`, `.` components. */
-    auto relPath = CanonPath::fromFilename(name);
-    AutoCloseFD fd = openFileEnsureBeneathNoSymlinks(
-        tmpDirFd.get(), relPath, O_WRONLY | O_TRUNC | O_CREAT | O_CLOEXEC | O_EXCL, 0666);
-    auto path = tmpDir / relPath.rel(); /* This is used only for error messages. */
-    if (!fd)
-        throw SysError("creating file %s", PathFmt(path));
+    auto path = tmpDir / name.path(); /* This is used only for error messages. */
+    auto fd = valueOr(
+        openFileEnsureBeneathNoSymlinks(
+            tmpDirFd.get(), OsCanonPath{name}, O_WRONLY | O_TRUNC | O_CREAT | O_CLOEXEC | O_EXCL, 0666),
+        [&](auto err) { throw SysError(err, "creating file %s", PathFmt(path)); });
     writeFile(fd.get(), contents);
     chownToBuilder(fd.get(), path);
 }

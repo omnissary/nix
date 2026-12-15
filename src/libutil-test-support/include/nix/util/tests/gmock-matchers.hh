@@ -2,6 +2,7 @@
 ///@file
 
 #include "nix/util/error.hh"
+#include "nix/util/system-error.hh"
 #include "nix/util/source-accessor.hh"
 #include "nix/util/terminal.hh"
 #include <gmock/gmock.h>
@@ -30,7 +31,7 @@ public:
     template<typename MatcheeStringType>
     bool MatchAndExplain(const MatcheeStringType & s, [[maybe_unused]] ::testing::MatchResultListener * listener) const
     {
-        return filterANSIEscapes(s, /*filterAll=*/true).find(substring) != substring.npos;
+        return stripANSIEscapes(s).find(substring) != substring.npos;
     }
 
     void DescribeTo(::std::ostream * os) const
@@ -65,6 +66,20 @@ HasSubstrIgnoreANSIMatcher(const std::string & substring)
 inline auto ThrowsSysError(int expected)
 {
     return ::testing::Throws<SysError>(::testing::Field(&SysError::errNo, expected));
+}
+
+/**
+ * Matches a callable that throws `SystemError` whose error code is
+ * equivalent to `expected`.
+ *
+ * Example:
+ *
+ *     EXPECT_THAT([&]{ openFile("nope"); }, ThrowsSystemError(std::errc::no_such_file_or_directory));
+ */
+inline auto ThrowsSystemError(std::errc expected)
+{
+    return ::testing::Throws<SystemError>(
+        ::testing::Property(&SystemError::ec, ::testing::Eq(std::make_error_condition(expected))));
 }
 
 MATCHER_P2(HasContents, path, expected, "")
@@ -126,5 +141,20 @@ MATCHER_P2(HasDirectory, path, dirents, "")
     }
     return true;
 }
+
+#ifdef _WIN32
+/**
+ * Matches a callable that throws `WinError` whose `lastError` equals `expected`.
+ *
+ * Example:
+ *
+ *     EXPECT_THAT([&]{ openFile("nope"); }, ThrowsWinError(ERROR_FILE_NOT_FOUND));
+ */
+inline auto ThrowsWinError(DWORD expected)
+{
+    return ::testing::Throws<windows::WinError>(::testing::Field(&windows::WinError::lastError, expected));
+}
+
+#endif
 
 } // namespace nix::testing
